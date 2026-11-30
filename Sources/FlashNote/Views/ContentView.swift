@@ -35,7 +35,13 @@ struct ContentView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
-                .background(Palette.windowBg)
+                .background(
+                    Palette.windowBg
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            store.onRequestClose?()
+                        }
+                )
 
                 Divider().overlay(Palette.hairline)
                 footerBar
@@ -110,7 +116,7 @@ struct ContentView: View {
                 }
 
                 IconButton(
-                    systemName: store.isSearchMode ? "xmark" : "magnifyingglass",
+                    systemName: store.isSearchMode ? "xmark.circle" : "magnifyingglass",
                     active: store.isSearchMode,
                     tooltip: store.isSearchMode ? "退出搜索" : "全局搜索 (输入 / )"
                 ) {
@@ -125,15 +131,18 @@ struct ContentView: View {
                         isInputFocused = true
                     }
                 }
+
+                IconButton(
+                    systemName: "xmark",
+                    tooltip: "收起窗口"
+                ) {
+                    store.onRequestClose?()
+                }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(Color.white)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            store.onRequestClose?()
-        }
     }
 
     private var inputIconName: String {
@@ -165,7 +174,12 @@ struct ContentView: View {
             .padding(2)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.pillTrack))
 
-            Spacer()
+            Color.clear
+                .frame(minWidth: 16, maxWidth: .infinity, minHeight: 24)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    store.onRequestClose?()
+                }
 
             tabTrailingActions
         }
@@ -388,7 +402,7 @@ struct ContentView: View {
 
             HStack(spacing: 10) {
                 Text("⌥⌥ / ⌥K 开关")
-                Text("双击顶栏关闭")
+                Text("双击空白关闭")
                 Text("⌘1-3 切页")
             }
             .font(.system(size: 10.5, design: .monospaced))
@@ -397,5 +411,9 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(Palette.subtleBg)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            store.onRequestClose?()
+        }
     }
 }
