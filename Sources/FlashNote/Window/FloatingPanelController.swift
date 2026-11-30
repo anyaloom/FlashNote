@@ -41,7 +41,10 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: rootView)
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        hosting.layer?.cornerRadius = 16
+        hosting.layer?.masksToBounds = true
         panel.contentView = hosting
+        panel.invalidateShadow()
 
         restoreOrCenterFrame()
         setupLocalShortcuts()

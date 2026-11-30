@@ -41,13 +41,11 @@ struct ContentView: View {
                 footerBar
             }
             .background(Palette.windowBg)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.black.opacity(0.09), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.black.opacity(0.08), lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.14), radius: 26, x: 0, y: 12)
-            .padding(10)
 
             // 精致 Toast 浮层
             if let message = store.toastMessage {
