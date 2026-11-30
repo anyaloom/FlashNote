@@ -173,19 +173,22 @@ struct ContentView: View {
             }
             .padding(2)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.pillTrack))
+            .fixedSize()
 
-            Color.clear
-                .frame(minWidth: 16, maxWidth: .infinity, minHeight: 24)
+            Spacer(minLength: 8)
+
+            tabTrailingActions
+                .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(
+            Palette.subtleBg
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     store.onRequestClose?()
                 }
-
-            tabTrailingActions
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Palette.subtleBg)
+        )
     }
 
     private func segmentButton(_ tab: MainTab, title: String, icon: String, badge: String) -> some View {
@@ -199,10 +202,13 @@ struct ContentView: View {
                     .font(.system(size: 11, weight: .medium))
                 Text(title)
                     .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                    .lineLimit(1)
                 Text(badge)
                     .font(.system(size: 10.5, design: .monospaced))
+                    .lineLimit(1)
                     .opacity(0.6)
             }
+            .fixedSize()
             .foregroundColor(isActive ? Palette.textPrimary : Palette.textSecondary)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
