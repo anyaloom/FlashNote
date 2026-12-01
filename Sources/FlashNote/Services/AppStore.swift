@@ -165,6 +165,15 @@ final class AppStore: ObservableObject {
         savePlain()
     }
 
+    func updateTask(_ id: UUID, text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
+        guard tasks[idx].text != clean else { return }
+        tasks[idx].text = clean
+        savePlain()
+        showToast("已更新任务")
+    }
+
     func carryOverTaskToToday(_ id: UUID) {
         guard let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[idx].dayKey = DateKeyHelper.todayKey()
@@ -237,6 +246,16 @@ final class AppStore: ObservableObject {
         savePlain()
     }
 
+    func updateNoteContent(_ id: UUID, content: String) {
+        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[idx].content != clean else { return }
+        notes[idx].content = clean
+        notes[idx].updatedAt = Date()
+        savePlain()
+        showToast("已更新随手记")
+    }
+
     func copyNote(_ item: NoteItem) {
         clipboard.copy(item.content)
         showToast("已复制")
@@ -287,6 +306,18 @@ final class AppStore: ObservableObject {
         showAddVaultForm = false
         saveVault()
         showToast("已加密保存")
+    }
+
+    func updateVaultItem(_ id: UUID, title: String, content: String) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, !cleanContent.isEmpty,
+              let idx = vaultItems.firstIndex(where: { $0.id == id }) else { return }
+        vaultItems[idx].title = cleanTitle
+        vaultItems[idx].content = cleanContent
+        vaultItems[idx].updatedAt = Date()
+        saveVault()
+        showToast("已加密更新")
     }
 
     func toggleVaultExpand(_ id: UUID) {

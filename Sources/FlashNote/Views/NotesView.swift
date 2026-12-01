@@ -33,6 +33,9 @@ private struct NoteCardView: View {
     @State private var isHovered = false
     @State private var isEditingTag = false
     @State private var draftTag = ""
+    @State private var isEditingContent = false
+    @State private var draftContent = ""
+    @FocusState private var isContentFocused: Bool
 
     private var isCodeLike: Bool {
         note.tag == "命令" || note.tag == "地址"
@@ -40,17 +43,56 @@ private struct NoteCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(note.content)
-                .font(isCodeLike ? .system(size: 12.5, design: .monospaced) : .system(size: 13.5))
-                .foregroundColor(Palette.textPrimary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, isCodeLike ? 9 : 0)
-                .padding(.vertical, isCodeLike ? 6 : 0)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isCodeLike ? Palette.codeBg : .clear)
-                )
+            if isEditingContent {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextEditor(text: $draftContent)
+                        .font(isCodeLike ? .system(size: 12.5, design: .monospaced) : .system(size: 13))
+                        .foregroundColor(Palette.textPrimary)
+                        .scrollContentBackground(.hidden)
+                        .focused($isContentFocused)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .frame(minHeight: 68, maxHeight: 150)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.accentBlue, lineWidth: 1))
+
+                    HStack(spacing: 6) {
+                        Spacer()
+                        Button("取消") {
+                            isEditingContent = false
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Palette.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+
+                        Button("保存") {
+                            store.updateNoteContent(note.id, content: draftContent)
+                            isEditingContent = false
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accentBlue))
+                        .disabled(draftContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            } else {
+                Text(note.content)
+                    .font(isCodeLike ? .system(size: 12.5, design: .monospaced) : .system(size: 13.5))
+                    .foregroundColor(Palette.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, isCodeLike ? 9 : 0)
+                    .padding(.vertical, isCodeLike ? 6 : 0)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isCodeLike ? Palette.codeBg : .clear)
+                    )
+            }
 
             HStack(spacing: 6) {
                 if isEditingTag {
@@ -99,6 +141,23 @@ private struct NoteCardView: View {
                         store.toggleNotePin(note.id)
                     }
                     .opacity(note.isPinned || isHovered ? 1 : 0)
+
+                    IconButton(
+                        systemName: "pencil",
+                        active: isEditingContent,
+                        size: 24,
+                        iconSize: 11.5,
+                        tooltip: isEditingContent ? "取消编辑" : "编辑"
+                    ) {
+                        if isEditingContent {
+                            isEditingContent = false
+                        } else {
+                            draftContent = note.content
+                            isEditingContent = true
+                            isContentFocused = true
+                        }
+                    }
+                    .opacity(isEditingContent || isHovered ? 1 : 0)
 
                     IconButton(
                         systemName: "doc.on.doc",
