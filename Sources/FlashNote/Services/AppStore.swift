@@ -27,7 +27,7 @@ final class AppStore: ObservableObject {
     @Published var historyOnlyDone: Bool = true
     @Published var noteTagFilter: String = "全部"
 
-    @Published var isPinned: Bool = true
+    @Published var isPinned: Bool = false
     @Published var isSearchMode: Bool = false
     @Published var searchQuery: String = ""
     @Published var quickInputText: String = ""

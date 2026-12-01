@@ -79,7 +79,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate
     func windowDidResignKey(_ notification: Notification) {
-        // 默认固定在最前面；仅当用户主动取消置顶时，切到别的应用才自动隐藏
+        // 默认不固定，切到别的应用时自动隐藏；仅当用户主动固定置顶时保持显示
         if !store.isPinned {
             hide()
         }
