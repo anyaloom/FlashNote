@@ -90,6 +90,13 @@ enum DateKeyHelper {
         return df
     }()
 
+    private static let monthDayTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "M月d日 HH:mm"
+        df.locale = Locale(identifier: "zh_CN")
+        return df
+    }()
+
     static func todayKey() -> String {
         dayFormatter.string(from: Date())
     }
@@ -101,6 +108,10 @@ enum DateKeyHelper {
     static func formatTime(_ date: Date?) -> String {
         guard let date else { return "" }
         return timeFormatter.string(from: date)
+    }
+
+    static func formatMonthDayTime(_ date: Date) -> String {
+        monthDayTimeFormatter.string(from: date)
     }
 
     static func formatDayLabel(_ dayKey: String) -> String {

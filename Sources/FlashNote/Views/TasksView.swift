@@ -258,7 +258,7 @@ private struct HistoryDayCard: View {
             // 当天条目
             VStack(spacing: 0) {
                 ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
-                    HistoryTaskRowView(idx: idx, item: item, store: store)
+                    HistoryTaskRowView(item: item, store: store)
 
                     if idx < group.items.count - 1 {
                         Divider().overlay(Palette.hairline).padding(.leading, 36)
@@ -276,7 +276,6 @@ private struct HistoryDayCard: View {
 }
 
 private struct HistoryTaskRowView: View {
-    let idx: Int
     let item: TaskItem
     @ObservedObject var store: AppStore
 
@@ -286,11 +285,33 @@ private struct HistoryTaskRowView: View {
     @FocusState private var isFieldFocused: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(item.isDone ? "\(idx + 1)." : "○")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(item.isDone ? Palette.textMuted : Palette.amberText)
-                .frame(width: 18, alignment: .trailing)
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    store.toggleTask(item.id)
+                }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(item.isDone ? Palette.successGreen : (isHovered ? Palette.amberBg : Color.white))
+                        .frame(width: 16, height: 16)
+                        .overlay(
+                            Circle()
+                                .stroke(
+                                    item.isDone ? Palette.successGreen : Palette.amberText,
+                                    lineWidth: item.isDone ? 1.4 : 1.5
+                                )
+                        )
+                    if item.isDone {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+            .help(item.isDone ? "标记为未完成" : "标记为已完成")
 
             if isEditing {
                 VStack(alignment: .leading, spacing: 6) {
@@ -338,7 +359,10 @@ private struct HistoryTaskRowView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if item.isDone, let time = item.completedAt {
-                        Text("\(DateKeyHelper.formatTime(time)) 完成")
+                        let timeLabel = DateKeyHelper.key(for: time) == item.dayKey
+                            ? DateKeyHelper.formatTime(time)
+                            : DateKeyHelper.formatMonthDayTime(time)
+                        Text("\(timeLabel) 完成")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(Palette.textMuted)
                     }
