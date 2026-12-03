@@ -88,11 +88,11 @@
 ```bash
 git clone https://github.com/anyaloom/FlashNote.git
 cd FlashNote
-./scripts/build-app.sh
-open dist/FlashNote.app
+./scripts/build-app.sh --install
+open /Applications/FlashNote.app
 ```
 
-如需长期使用，可将构建生成的 `dist/FlashNote.app` 拖入 `/Applications` 目录，并在「系统设置 → 通用 → 登录项」中按需添加开机自启。
+如果只需要在项目目录打包而不直接安装，可运行 `./scripts/build-app.sh` 生成 `dist/FlashNote.app`；如需开机自启，可在「系统设置 → 通用 → 登录项」中添加 `FlashNote`。
 
 ## 项目结构
 
