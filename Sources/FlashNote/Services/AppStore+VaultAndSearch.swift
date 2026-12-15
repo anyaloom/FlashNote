@@ -24,8 +24,8 @@ extension AppStore {
                 }
             }
         } else {
-            isVaultUnlocked = true
-            showToast("已解锁")
+            isVaultUnlocked = false
+            showToast("系统身份认证不可用，私密区保持锁定")
         }
     }
 
