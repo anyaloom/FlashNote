@@ -50,7 +50,8 @@ final class AppStore: ObservableObject {
     let clipboard = ClipboardService()
     private var toastTask: Task<Void, Never>?
     private var appliedPlainRevision: UInt64 = 0
-    private var pendingUIMutationTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingUIMutationTasks: [UUID: Task<Bool, Never>] = [:]
+    var isClosing: Bool = false
 
     var onPinChanged: ((Bool) -> Void)?
     var onRequestClose: (() -> Void)?
@@ -86,7 +87,7 @@ final class AppStore: ObservableObject {
     }
 
     // MARK: - 生命周期与外部快照同步
-    func snapshotPendingUIMutationTasks() -> [Task<Void, Never>] {
+    func snapshotPendingUIMutationTasks() -> [Task<Bool, Never>] {
         Array(pendingUIMutationTasks.values)
     }
 
@@ -109,11 +110,17 @@ final class AppStore: ObservableObject {
 
     private func runPlainMutation<R: Sendable>(
         _ mutation: @escaping @Sendable (inout PlainDataBundle) throws -> R,
-        onSuccess: (@MainActor (R) -> Void)? = nil
+        onSuccess: (@MainActor (R) -> Void)? = nil,
+        onFailure: (@MainActor () -> Void)? = nil
     ) {
+        guard !isClosing else {
+            onFailure?()
+            showToast("应用正在退出，暂停保存新改动")
+            return
+        }
         let token = UUID()
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
             defer { self.pendingUIMutationTasks.removeValue(forKey: token) }
             do {
                 let result = try await self.plainCoordinator.mutate(
@@ -123,12 +130,24 @@ final class AppStore: ObservableObject {
                     }
                 )
                 onSuccess?(result)
+                return true
             } catch {
                 self.plainDataError = error.localizedDescription
+                onFailure?()
                 self.showToast("保存失败：\(error.localizedDescription)")
+                return false
             }
         }
         pendingUIMutationTasks[token] = task
+    }
+
+    private func restoreFailedQuickDraft(_ submitted: String) {
+        let current = quickInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if current.isEmpty {
+            quickInputText = submitted
+        } else if !quickInputText.contains(submitted) {
+            quickInputText = "\(submitted)\n\(quickInputText)"
+        }
     }
 
     // MARK: - Toast & 置顶
@@ -157,27 +176,34 @@ final class AppStore: ObservableObject {
 
         switch activeTab {
         case .tasks:
-            runPlainMutation({ bundle in
-                try PlainDataEngine.addTasks(to: &bundle, texts: [trimmed], dayKey: nil, done: false)
-            }) { [weak self] _ in
-                guard let self else { return }
-                if self.quickInputText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
-                    self.quickInputText = ""
+            // 立即清空输入框，将已提交内容与后续新输入分离（防连击重复录入/前后拼接）；若保存失败则回填恢复草稿
+            quickInputText = ""
+            runPlainMutation(
+                { bundle in
+                    try PlainDataEngine.addTasks(to: &bundle, texts: [trimmed], dayKey: nil, done: false)
+                },
+                onSuccess: { [weak self] _ in
+                    self?.taskViewMode = .today
+                    self?.showToast("已记入今日任务")
+                },
+                onFailure: { [weak self] in
+                    self?.restoreFailedQuickDraft(trimmed)
                 }
-                self.taskViewMode = .today
-                self.showToast("已记入今日任务")
-            }
+            )
         case .notes:
-            runPlainMutation({ bundle in
-                try PlainDataEngine.addNote(to: &bundle, content: trimmed, tag: nil, pinned: false)
-            }) { [weak self] created in
-                guard let self else { return }
-                if self.quickInputText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
-                    self.quickInputText = ""
+            quickInputText = ""
+            runPlainMutation(
+                { bundle in
+                    try PlainDataEngine.addNote(to: &bundle, content: trimmed, tag: nil, pinned: false)
+                },
+                onSuccess: { [weak self] created in
+                    self?.noteTagFilter = nil
+                    self?.showToast("已保存到 #\(created.tag)")
+                },
+                onFailure: { [weak self] in
+                    self?.restoreFailedQuickDraft(trimmed)
                 }
-                self.noteTagFilter = nil
-                self.showToast("已保存到 #\(created.tag)")
-            }
+            )
         case .vault:
             if vaultLoadError != nil {
                 showToast("私密区处于保护状态，请先排查密钥或文件")

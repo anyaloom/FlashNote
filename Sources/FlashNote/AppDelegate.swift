@@ -11,12 +11,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkeyManager: HotkeyManager?
     private var instanceLock: HeldFileLock?
     private var ipcServer: IPCServer?
+    private var isHeadlessMode = false
     private var isTerminating = false
     private var terminationSignalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let env = ProcessInfo.processInfo.environment
         let isHeadless = FlashNotePaths.isHeadlessRequested(environment: env)
+        self.isHeadlessMode = isHeadless
 
         let paths: FlashNotePaths
         do {
@@ -118,43 +120,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
-        hotkeyManager?.stop()
-        hotkeyManager = nil
 
         let server = ipcServer
         let coordinator = store?.plainCoordinator
-        let pendingUITasks = store?.snapshotPendingUIMutationTasks() ?? []
-        let lock = instanceLock
-        self.instanceLock = nil
+        let initialUITasks = store?.snapshotPendingUIMutationTasks() ?? []
 
-        // 在后台异步完成 IPC 停止、已提交 GUI 写任务入队落盘与写事务排空，再切回 MainActor 通知 AppKit 完成退出
-        Task.detached(priority: .userInitiated) {
-            await server?.stopAndDrain()
-            for task in pendingUITasks {
-                await task.value
+        // 分两阶段退出：
+        // 1) 先等待已提交的 GUI 写事务落盘；若存在保存失败，取消本次退出并保留草稿与全部运行服务（IPC/热键/实例锁均完好）；
+        // 2) 全部已提交 GUI 写入成功后，再禁止新 GUI 写、停热键、排空 IPC、排空协调器、释放实例锁并确认退出。
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var pendingTasks = initialUITasks
+            var hasFailedMutation = false
+            var lockToRelease: HeldFileLock?
+
+            while true {
+                for task in pendingTasks {
+                    if !(await task.value) {
+                        hasFailedMutation = true
+                    }
+                }
+                if hasFailedMutation { break }
+
+                let step: (nextTasks: [Task<Bool, Never>], lock: HeldFileLock?) = await MainActor.run { [weak self] in
+                    guard let self else { return ([], nil) }
+                    let next = self.store?.snapshotPendingUIMutationTasks() ?? []
+                    if !next.isEmpty {
+                        return (next, nil)
+                    }
+                    // 所有已提交的 GUI 写入均已确认落盘且无遗漏，在同一个 MainActor 临界区锁定 GUI 写并停热键
+                    self.store?.isClosing = true
+                    self.hotkeyManager?.stop()
+                    self.hotkeyManager = nil
+                    let lock = self.instanceLock
+                    self.instanceLock = nil
+                    return ([], lock)
+                }
+
+                if step.nextTasks.isEmpty {
+                    lockToRelease = step.lock
+                    break
+                }
+                pendingTasks = step.nextTasks
             }
+
+            if hasFailedMutation {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isTerminating = false
+                    if !self.isHeadlessMode {
+                        self.panelController?.show()
+                    }
+                    self.store?.showToast("有记录保存失败，已取消退出并保留草稿")
+                    self.replyTermination(shouldTerminate: false)
+                }
+                return
+            }
+
+            await server?.stopAndDrain()
             await coordinator?.beginStopping()
             await coordinator?.drain()
-            lock?.release()
+            lockToRelease?.release()
 
-            await MainActor.run {
-                NSApp.reply(toApplicationShouldTerminate: true)
-                if let wakeEvent = NSEvent.otherEvent(
-                    with: .applicationDefined,
-                    location: .zero,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: 0,
-                    context: nil,
-                    subtype: 0,
-                    data1: 0,
-                    data2: 0
-                ) {
-                    NSApp.postEvent(wakeEvent, atStart: true)
-                }
+            await MainActor.run { [weak self] in
+                self?.replyTermination(shouldTerminate: true)
             }
         }
         return .terminateLater
+    }
+
+    private func replyTermination(shouldTerminate: Bool) {
+        NSApp.reply(toApplicationShouldTerminate: shouldTerminate)
+        if let wakeEvent = NSEvent.otherEvent(
+            with: .applicationDefined,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            subtype: 0,
+            data1: 0,
+            data2: 0
+        ) {
+            NSApp.postEvent(wakeEvent, atStart: true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

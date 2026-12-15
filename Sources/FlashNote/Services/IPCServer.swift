@@ -181,12 +181,12 @@ final class IPCServer: Sendable {
             }
 
             guard admitted else {
-                // 超过并发上限或正在退出：快速返回 BUSY 后关闭
-                try? SocketTransport.configureConnectedSocket(clientFD, timeoutSeconds: 0.5)
-                if let payload = try? IPCProtocol.encodeLine(
-                    IPCResponse.failure(.appBusy("FlashNote 正在退出或连接繁忙，请稍后重试")),
-                    limitCode: "RESPONSE_TOO_LARGE"
-                ) {
+                // 超过并发上限或正在退出：仅当连接配置成功时快速返回 BUSY 后关闭，配置失败直接关闭
+                if (try? SocketTransport.configureConnectedSocket(clientFD, timeoutSeconds: 0.5)) != nil,
+                   let payload = try? IPCProtocol.encodeLine(
+                       IPCResponse.failure(.appBusy("FlashNote 正在退出或连接繁忙，请稍后重试")),
+                       limitCode: "RESPONSE_TOO_LARGE"
+                   ) {
                     try? SocketTransport.writeAll(clientFD, data: payload)
                 }
                 _ = close(clientFD)

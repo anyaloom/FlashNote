@@ -131,25 +131,36 @@ codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 echo "==> Built & verified: $APP_BUNDLE (CLI: $HELPERS_DIR/$CLI_NAME)"
 
+query_running_flashnote() {
+  local rc=0
+  RUNNING_PIDS="$(pgrep -u "$CURRENT_UID" -x "$APP_NAME" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    return 0
+  elif [[ "$rc" -eq 1 ]]; then
+    RUNNING_PIDS=""
+    return 1
+  else
+    echo "Install aborted: failed to query running $APP_NAME processes (pgrep exit=$rc)." >&2
+    exit 1
+  fi
+}
+
 if [[ "$SHOULD_INSTALL" == true ]]; then
   CURRENT_UID="$(id -u)"
+  RUNNING_PIDS=""
   echo "==> Checking running $APP_NAME processes for uid $CURRENT_UID..."
-  if pgrep -u "$CURRENT_UID" -x "$APP_NAME" >/dev/null 2>&1; then
+  if query_running_flashnote; then
     echo "==> Requesting graceful quit of running $APP_NAME instances..."
     osascript -e 'tell application id "com.aurora.flashnote" to quit' >/dev/null 2>&1 || true
-    # 对可能从 dist/ 或开发路径启动的旧实例发送 SIGTERM 优雅退出
-    for pid in $(pgrep -u "$CURRENT_UID" -x "$APP_NAME" 2>/dev/null || true); do
-      kill -TERM "$pid" >/dev/null 2>&1 || true
-    done
     for _ in $(seq 1 40); do
-      if ! pgrep -u "$CURRENT_UID" -x "$APP_NAME" >/dev/null 2>&1; then
+      if ! query_running_flashnote; then
         break
       fi
       sleep 0.25
     done
-    if pgrep -u "$CURRENT_UID" -x "$APP_NAME" >/dev/null 2>&1; then
+    if query_running_flashnote; then
       echo "Install aborted: running $APP_NAME process(es) did not exit within 10s:" >&2
-      ps -p "$(pgrep -u "$CURRENT_UID" -x "$APP_NAME" | paste -sd, -)" -o pid=,ppid=,command= >&2 || true
+      ps -p "$(printf '%s\n' "$RUNNING_PIDS" | paste -sd, -)" -o pid=,ppid=,command= >&2 || true
       echo "Please quit all running FlashNote instances manually and retry." >&2
       exit 1
     fi

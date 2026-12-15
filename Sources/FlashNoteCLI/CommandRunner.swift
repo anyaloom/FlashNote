@@ -57,10 +57,13 @@ struct CommandRunner {
             return IPCResponseData(pong: true, version: FlashNoteVersion.current)
 
         case .taskAdd(let texts, let dayKey, let done):
-            let (_, created) = try storage.mutatePlainData { bundle in
-                try PlainDataEngine.addTasks(to: &bundle, texts: texts, dayKey: dayKey, done: done)
+            let (_, payload) = try storage.mutatePlainData { bundle in
+                let created = try PlainDataEngine.addTasks(to: &bundle, texts: texts, dayKey: dayKey, done: done)
+                let data = IPCResponseData(count: created.count, tasks: created)
+                try IPCProtocol.validateResponseFits(data)
+                return data
             }
-            return IPCResponseData(count: created.count, tasks: created)
+            return payload
 
         case .taskList(let scope, let doneOnly):
             let bundle = try storage.loadPlainData()
@@ -68,16 +71,22 @@ struct CommandRunner {
             return IPCResponseData(count: items.count, tasks: items)
 
         case .taskDone(let idQuery):
-            let (_, outcome) = try storage.mutatePlainData { bundle in
-                try PlainDataEngine.markTaskDone(in: &bundle, idQuery: idQuery)
+            let (_, payload) = try storage.mutatePlainData { bundle in
+                let outcome = try PlainDataEngine.markTaskDone(in: &bundle, idQuery: idQuery)
+                let data = IPCResponseData(task: outcome.task, alreadyDone: outcome.wasAlreadyDone)
+                try IPCProtocol.validateResponseFits(data)
+                return data
             }
-            return IPCResponseData(task: outcome.task, alreadyDone: outcome.wasAlreadyDone)
+            return payload
 
         case .noteAdd(let content, let tag, let pinned):
-            let (_, created) = try storage.mutatePlainData { bundle in
-                try PlainDataEngine.addNote(to: &bundle, content: content, tag: tag, pinned: pinned)
+            let (_, payload) = try storage.mutatePlainData { bundle in
+                let created = try PlainDataEngine.addNote(to: &bundle, content: content, tag: tag, pinned: pinned)
+                let data = IPCResponseData(note: created)
+                try IPCProtocol.validateResponseFits(data)
+                return data
             }
-            return IPCResponseData(note: created)
+            return payload
 
         case .noteList(let tag):
             let bundle = try storage.loadPlainData()
