@@ -25,6 +25,10 @@ package enum IPCProtocol {
         return data
     }
 
+    package static func validateResponseFits(_ data: IPCResponseData) throws {
+        _ = try encodeLine(IPCResponse(data: data), limitCode: "RESPONSE_TOO_LARGE")
+    }
+
     package static func decodeLine<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -83,6 +87,7 @@ package struct IPCErrorPayload: Codable, Equatable, Sendable {
 package struct IPCResponseData: Codable, Equatable, Sendable {
     package var pong: Bool?
     package var version: String?
+    package var help: String?
     package var count: Int?
     package var tasks: [TaskItem]?
     package var task: TaskItem?
@@ -93,6 +98,7 @@ package struct IPCResponseData: Codable, Equatable, Sendable {
     package init(
         pong: Bool? = nil,
         version: String? = nil,
+        help: String? = nil,
         count: Int? = nil,
         tasks: [TaskItem]? = nil,
         task: TaskItem? = nil,
@@ -102,6 +108,7 @@ package struct IPCResponseData: Codable, Equatable, Sendable {
     ) {
         self.pong = pong
         self.version = version
+        self.help = help
         self.count = count
         self.tasks = tasks
         self.task = task

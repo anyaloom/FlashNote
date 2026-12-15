@@ -136,5 +136,13 @@ final class StorageAndIPCTests: XCTestCase {
         XCTAssertThrowsError(try IPCProtocol.encodeLine(hugeReq, limitCode: "REQUEST_TOO_LARGE")) { error in
             XCTAssertEqual((error as? FlashNoteError)?.code, "REQUEST_TOO_LARGE")
         }
+
+        // 500 条 × 2000 字节：请求体 < 1 MiB 但带 UUID/时间戳的响应体 > 1 MiB，提交前预检必须拦截
+        var probeBundle = PlainDataBundle()
+        let bulkTexts = Array(repeating: String(repeating: "x", count: 2000), count: 500)
+        let bulkTasks = try PlainDataEngine.addTasks(to: &probeBundle, texts: bulkTexts)
+        XCTAssertThrowsError(try IPCProtocol.validateResponseFits(IPCResponseData(count: bulkTasks.count, tasks: bulkTasks))) { error in
+            XCTAssertEqual((error as? FlashNoteError)?.code, "RESPONSE_TOO_LARGE")
+        }
     }
 }

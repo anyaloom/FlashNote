@@ -123,12 +123,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let server = ipcServer
         let coordinator = store?.plainCoordinator
+        let pendingUITasks = store?.snapshotPendingUIMutationTasks() ?? []
         let lock = instanceLock
         self.instanceLock = nil
 
-        // 在后台异步完成 IPC 停止与写事务排空，再切回 MainActor 通知 AppKit 完成退出
+        // 在后台异步完成 IPC 停止、已提交 GUI 写任务入队落盘与写事务排空，再切回 MainActor 通知 AppKit 完成退出
         Task.detached(priority: .userInitiated) {
             await server?.stopAndDrain()
+            for task in pendingUITasks {
+                await task.value
+            }
             await coordinator?.beginStopping()
             await coordinator?.drain()
             lock?.release()

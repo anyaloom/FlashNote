@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import FlashNoteCore
 import Foundation
+import os
 import Security
 
 enum VaultLoadResult: Sendable {
@@ -37,6 +38,7 @@ final class VaultStorageService: Sendable {
     private let paths: FlashNotePaths
     private let vaultFileURL: URL
     private let fallbackKeyURL: URL
+    private let loadedKeyBytes = OSAllocatedUnfairLock<Data?>(initialState: nil)
     private let keychainService = "com.aurora.flashnote.vaultkey"
     private let keychainAccount = "master-aes256-key"
 
@@ -73,6 +75,8 @@ final class VaultStorageService: Sendable {
             decoder.dateDecodingStrategy = .iso8601
             do {
                 let items = try decoder.decode([VaultItem].self, from: decrypted)
+                let keyData = key.withUnsafeBytes { Data($0) }
+                loadedKeyBytes.withLock { $0 = keyData }
                 return .loaded(items)
             } catch {
                 return .failed("私密区数据解码失败，已暂停写入以保护原数据")
@@ -87,15 +91,32 @@ final class VaultStorageService: Sendable {
     func saveVaultItems(_ items: [VaultItem]) throws {
         try paths.ensureBaseDirectory()
 
+        let existingEncrypted = try readRegularFileIfExists(at: vaultFileURL)
         let key: SymmetricKey
         if let existingKey = try loadExistingKeyOnly() {
             key = existingKey
         } else {
             // 仅当 vault.enc 确实不存在（首次初始化）时才允许生成新密钥
-            if try fileExists(at: vaultFileURL) {
+            if existingEncrypted != nil {
                 throw VaultStorageError.keyUnavailable("已存在 vault.enc 但主密钥不可用，拒绝生成新密钥覆盖原数据")
             }
             key = try createAndStoreNewKey()
+        }
+
+        let currentKeyData = key.withUnsafeBytes { Data($0) }
+        if let existingEncrypted {
+            // 双重防错密钥覆写保护：
+            // 1) 若启动时曾用某把密钥成功解密，本次必须仍是同一把密钥；
+            // 2) 无论如何都必须验证当前密钥能成功解密磁盘上现有的 vault.enc。
+            if let expected = loadedKeyBytes.withLock({ $0 }), expected != currentKeyData {
+                throw VaultStorageError.keyUnavailable("当前读取到的私密区密钥与已加载密钥不一致，已拒绝覆盖原密文")
+            }
+            do {
+                let sealed = try AES.GCM.SealedBox(combined: existingEncrypted)
+                _ = try AES.GCM.open(sealed, using: key)
+            } catch {
+                throw VaultStorageError.decryptFailed("当前密钥无法解密现有 vault.enc，已拒绝覆盖以保护原数据")
+            }
         }
 
         let encoder = JSONEncoder()
@@ -118,6 +139,7 @@ final class VaultStorageService: Sendable {
         }
 
         try writeAtomicPrivateFile(combined, to: vaultFileURL)
+        loadedKeyBytes.withLock { $0 = currentKeyData }
     }
 
     // MARK: - 密钥管理（读路径严禁建新或覆写）
@@ -136,11 +158,8 @@ final class VaultStorageService: Sendable {
             case .notFound:
                 break
             case .unavailable(let status):
-                // Keychain 存在错误/拒绝访问/锁定等暂时不可用情况：若本地无降级密钥则必须报错，严禁生成新密钥覆盖！
-                if let fallback = try readFallbackKeyIfExists() {
-                    return SymmetricKey(data: fallback)
-                }
-                throw VaultStorageError.keyUnavailable("系统钥匙串暂不可访问（OSStatus=\(status)），已暂停私密区写入以保护原密钥")
+                // Keychain 存在错误/拒绝访问/锁定等暂时不可用情况：严禁静默切到本地历史 .vault.key，防止双密钥错写覆盖原密文！
+                throw VaultStorageError.keyUnavailable("系统钥匙串暂不可访问（OSStatus=\(status)），已暂停私密区写入以保护原密钥与密文")
             }
         }
 
@@ -215,17 +234,6 @@ final class VaultStorageService: Sendable {
     }
 
     // MARK: - 私有文件安全读写（O_NOFOLLOW + 0600 + 原子替换）
-
-    private func fileExists(at url: URL) throws -> Bool {
-        var st = stat()
-        if lstat(url.path, &st) == 0 {
-            return true
-        }
-        if errno == ENOENT {
-            return false
-        }
-        throw VaultStorageError.readFailed("无法检查文件状态：\(url.path)（errno=\(errno)）")
-    }
 
     private func readRegularFileIfExists(at url: URL) throws -> Data? {
         let path = url.path

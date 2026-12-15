@@ -36,14 +36,15 @@ extension AppStore {
         showToast("私密区已锁定")
     }
 
-    func addVaultItem(title: String, content: String) {
+    @discardableResult
+    func addVaultItem(title: String, content: String) -> Bool {
         guard vaultLoadError == nil else {
             showToast("私密区读取异常，已禁止写入")
-            return
+            return false
         }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty, !cleanContent.isEmpty else { return }
+        guard !cleanTitle.isEmpty, !cleanContent.isEmpty else { return false }
         let item = VaultItem(title: cleanTitle, content: cleanContent)
         var nextItems = vaultItems
         nextItems.insert(item, at: 0)
@@ -53,20 +54,23 @@ extension AppStore {
             expandedVaultIds.insert(item.id)
             showAddVaultForm = false
             showToast("已加密保存")
+            return true
         } catch {
             showToast("加密保存失败：\(error.localizedDescription)")
+            return false
         }
     }
 
-    func updateVaultItem(_ id: UUID, title: String, content: String) {
+    @discardableResult
+    func updateVaultItem(_ id: UUID, title: String, content: String) -> Bool {
         guard vaultLoadError == nil else {
             showToast("私密区读取异常，已禁止写入")
-            return
+            return false
         }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, !cleanContent.isEmpty,
-              let idx = vaultItems.firstIndex(where: { $0.id == id }) else { return }
+              let idx = vaultItems.firstIndex(where: { $0.id == id }) else { return false }
         var nextItems = vaultItems
         nextItems[idx].title = cleanTitle
         nextItems[idx].content = cleanContent
@@ -75,8 +79,10 @@ extension AppStore {
             try vaultStorage.saveVaultItems(nextItems)
             vaultItems = nextItems
             showToast("已加密更新")
+            return true
         } catch {
             showToast("加密更新失败：\(error.localizedDescription)")
+            return false
         }
     }
 

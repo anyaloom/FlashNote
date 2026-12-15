@@ -24,22 +24,33 @@ package enum SocketTransport {
     /// 设置 FD_CLOEXEC、清除继承的 O_NONBLOCK（BSD accept 会继承监听 FD 的非阻塞标志）、SO_NOSIGPIPE 与读写超时
     package static func configureConnectedSocket(_ fd: Int32, timeoutSeconds: Double) throws {
         let flags = fcntl(fd, F_GETFD)
-        if flags >= 0 {
-            _ = fcntl(fd, F_SETFD, flags | FD_CLOEXEC)
+        guard flags >= 0, fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0 else {
+            throw FlashNoteError.ipcProtocolError("设置 Socket FD_CLOEXEC 失败（errno=\(errno)）")
         }
         let statusFlags = fcntl(fd, F_GETFL)
-        if statusFlags >= 0 && (statusFlags & O_NONBLOCK) != 0 {
-            _ = fcntl(fd, F_SETFL, statusFlags & ~O_NONBLOCK)
+        guard statusFlags >= 0 else {
+            throw FlashNoteError.ipcProtocolError("读取 Socket 状态标志失败（errno=\(errno)）")
+        }
+        if (statusFlags & O_NONBLOCK) != 0 {
+            guard fcntl(fd, F_SETFL, statusFlags & ~O_NONBLOCK) == 0 else {
+                throw FlashNoteError.ipcProtocolError("清除 Socket O_NONBLOCK 失败（errno=\(errno)）")
+            }
         }
         var noSigPipe: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw FlashNoteError.ipcProtocolError("设置 Socket SO_NOSIGPIPE 失败（errno=\(errno)）")
+        }
 
         let clamped = max(0.1, timeoutSeconds)
         let sec = Int(clamped)
         let usec = Int32((clamped - Double(sec)) * 1_000_000)
         var tv = timeval(tv_sec: sec, tv_usec: usec)
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            throw FlashNoteError.ipcProtocolError("设置 Socket SO_RCVTIMEO 失败（errno=\(errno)）")
+        }
+        guard setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            throw FlashNoteError.ipcProtocolError("设置 Socket SO_SNDTIMEO 失败（errno=\(errno)）")
+        }
     }
 
     /// 双向内核对端 UID 校验：只允许当前有效用户（geteuid）建立的本地进程通信

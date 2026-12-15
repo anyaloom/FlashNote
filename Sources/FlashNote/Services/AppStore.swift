@@ -50,6 +50,7 @@ final class AppStore: ObservableObject {
     let clipboard = ClipboardService()
     private var toastTask: Task<Void, Never>?
     private var appliedPlainRevision: UInt64 = 0
+    private var pendingUIMutationTasks: [UUID: Task<Void, Never>] = [:]
 
     var onPinChanged: ((Bool) -> Void)?
     var onRequestClose: (() -> Void)?
@@ -75,8 +76,8 @@ final class AppStore: ObservableObject {
         case .loaded(let items):
             self.vaultItems = items
             self.vaultLoadError = nil
-            // 首次使用且确实无密码条目时默认解锁，已有条目默认锁定保护隐私
-            self.isVaultUnlocked = items.isEmpty
+            // 始终默认锁定，包括空库首次使用，确保系统认证不可用时不会先写入却无法再解锁
+            self.isVaultUnlocked = false
         case .failed(let message):
             self.vaultItems = []
             self.vaultLoadError = message
@@ -85,6 +86,10 @@ final class AppStore: ObservableObject {
     }
 
     // MARK: - 生命周期与外部快照同步
+    func snapshotPendingUIMutationTasks() -> [Task<Void, Never>] {
+        Array(pendingUIMutationTasks.values)
+    }
+
     func beginStopping() async {
         await plainCoordinator.beginStopping()
     }
@@ -106,8 +111,10 @@ final class AppStore: ObservableObject {
         _ mutation: @escaping @Sendable (inout PlainDataBundle) throws -> R,
         onSuccess: (@MainActor (R) -> Void)? = nil
     ) {
-        Task { @MainActor [weak self] in
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.pendingUIMutationTasks.removeValue(forKey: token) }
             do {
                 let result = try await self.plainCoordinator.mutate(
                     mutation,
@@ -121,6 +128,7 @@ final class AppStore: ObservableObject {
                 self.showToast("保存失败：\(error.localizedDescription)")
             }
         }
+        pendingUIMutationTasks[token] = task
     }
 
     // MARK: - Toast & 置顶
@@ -149,20 +157,26 @@ final class AppStore: ObservableObject {
 
         switch activeTab {
         case .tasks:
-            quickInputText = ""
             runPlainMutation({ bundle in
                 try PlainDataEngine.addTasks(to: &bundle, texts: [trimmed], dayKey: nil, done: false)
             }) { [weak self] _ in
-                self?.taskViewMode = .today
-                self?.showToast("已记入今日任务")
+                guard let self else { return }
+                if self.quickInputText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                    self.quickInputText = ""
+                }
+                self.taskViewMode = .today
+                self.showToast("已记入今日任务")
             }
         case .notes:
-            quickInputText = ""
             runPlainMutation({ bundle in
                 try PlainDataEngine.addNote(to: &bundle, content: trimmed, tag: nil, pinned: false)
             }) { [weak self] created in
-                self?.noteTagFilter = nil
-                self?.showToast("已保存到 #\(created.tag)")
+                guard let self else { return }
+                if self.quickInputText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                    self.quickInputText = ""
+                }
+                self.noteTagFilter = nil
+                self.showToast("已保存到 #\(created.tag)")
             }
         case .vault:
             if vaultLoadError != nil {

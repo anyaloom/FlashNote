@@ -148,9 +148,10 @@ struct VaultView: View {
                 .padding(.vertical, 5)
 
                 Button {
-                    store.addVaultItem(title: draftTitle, content: draftContent)
-                    draftTitle = ""
-                    draftContent = ""
+                    if store.addVaultItem(title: draftTitle, content: draftContent) {
+                        draftTitle = ""
+                        draftContent = ""
+                    }
                 } label: {
                     Text("保存")
                         .font(.system(size: 12, weight: .medium))
@@ -219,8 +220,9 @@ private struct VaultCardView: View {
                         .padding(.vertical, 5)
 
                         Button {
-                            store.updateVaultItem(item.id, title: draftTitle, content: draftContent)
-                            isEditing = false
+                            if store.updateVaultItem(item.id, title: draftTitle, content: draftContent) {
+                                isEditing = false
+                            }
                         } label: {
                             Text("保存")
                                 .font(.system(size: 12, weight: .medium))

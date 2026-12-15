@@ -52,6 +52,18 @@ enum ArgumentParser {
         }
     }
 
+    /// 校验需要参数值的选项：禁止缺失值或把紧随其后的其他选项（如 --json / --pin）误当成参数值
+    private static func requireOptionValue(_ args: [String], index: Int, option: String) throws -> String {
+        guard index + 1 < args.count else {
+            throw FlashNoteError.invalidArgument("\(option) 缺少参数值")
+        }
+        let next = args[index + 1]
+        if next.hasPrefix("-") {
+            throw FlashNoteError.invalidArgument("\(option) 缺少有效参数值（收到选项：\(next)）")
+        }
+        return next
+    }
+
     // MARK: - task
 
     private static func parseTask(_ args: [String]) throws -> CLIOperation {
@@ -112,13 +124,11 @@ enum ArgumentParser {
                 continue
             }
             if arg == "--day" {
-                guard i + 1 < args.count else {
-                    throw FlashNoteError.invalidArgument("--day 缺少日期参数（格式：YYYY-MM-DD）")
-                }
+                let value = try requireOptionValue(args, index: i, option: "--day")
                 guard dayKey == nil else {
                     throw FlashNoteError.conflictingOptions("请勿重复指定 --day")
                 }
-                dayKey = args[i + 1]
+                dayKey = value
                 i += 2
                 continue
             }
@@ -191,11 +201,8 @@ enum ArgumentParser {
                 continue
             }
             if arg == "--day" {
-                guard i + 1 < args.count else {
-                    throw FlashNoteError.invalidArgument("--day 缺少日期参数（格式：YYYY-MM-DD）")
-                }
+                let val = try requireOptionValue(args, index: i, option: "--day")
                 scopeFlags += 1
-                let val = args[i + 1]
                 guard DateKeyHelper.isValidDayKey(val.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                     throw FlashNoteError.invalidDate(val)
                 }
@@ -308,13 +315,13 @@ enum ArgumentParser {
                 continue
             }
             if arg == "--tag" {
-                guard i + 1 < args.count else {
-                    throw FlashNoteError.invalidArgument("--tag 缺少标签名称")
-                }
+                let val = try requireOptionValue(args, index: i, option: "--tag")
                 guard tag == nil else {
                     throw FlashNoteError.conflictingOptions("请勿重复指定 --tag")
                 }
-                tag = try PlainDataEngine.normalizeExplicitTag(args[i + 1])
+                // 校验合法性但保留原值，由 PlainDataEngine 统一归一化一次（避免双剥前导 #）
+                _ = try PlainDataEngine.normalizeExplicitTag(val)
+                tag = val
                 i += 2
                 continue
             }
@@ -322,7 +329,9 @@ enum ArgumentParser {
                 guard tag == nil else {
                     throw FlashNoteError.conflictingOptions("请勿重复指定 --tag")
                 }
-                tag = try PlainDataEngine.normalizeExplicitTag(String(arg.dropFirst("--tag=".count)))
+                let val = String(arg.dropFirst("--tag=".count))
+                _ = try PlainDataEngine.normalizeExplicitTag(val)
+                tag = val
                 i += 1
                 continue
             }
@@ -369,13 +378,13 @@ enum ArgumentParser {
                 continue
             }
             if arg == "--tag" {
-                guard i + 1 < args.count else {
-                    throw FlashNoteError.invalidArgument("--tag 缺少标签名称")
-                }
+                let val = try requireOptionValue(args, index: i, option: "--tag")
                 guard tag == nil else {
                     throw FlashNoteError.conflictingOptions("请勿重复指定 --tag")
                 }
-                tag = try PlainDataEngine.normalizeExplicitTag(args[i + 1])
+                // 校验合法性但保留原值，由 PlainDataEngine 统一归一化一次（避免双剥前导 #）
+                _ = try PlainDataEngine.normalizeExplicitTag(val)
+                tag = val
                 i += 2
                 continue
             }
@@ -383,7 +392,9 @@ enum ArgumentParser {
                 guard tag == nil else {
                     throw FlashNoteError.conflictingOptions("请勿重复指定 --tag")
                 }
-                tag = try PlainDataEngine.normalizeExplicitTag(String(arg.dropFirst("--tag=".count)))
+                let val = String(arg.dropFirst("--tag=".count))
+                _ = try PlainDataEngine.normalizeExplicitTag(val)
+                tag = val
                 i += 1
                 continue
             }
