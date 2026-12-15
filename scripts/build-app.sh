@@ -3,12 +3,19 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="FlashNote"
+CLI_NAME="FlashNoteCLI"
 APP_BUNDLE="$ROOT_DIR/dist/${APP_NAME}.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
+HELPERS_DIR="$CONTENTS/Helpers"
 RESOURCES_DIR="$CONTENTS/Resources"
 ICON_PATH="$ROOT_DIR/Resources/AppIcon.icns"
+VERSION_FILE="$ROOT_DIR/VERSION"
 INSTALL_PATH="/Applications/${APP_NAME}.app"
+INSTALL_APP_EXEC="$INSTALL_PATH/Contents/MacOS/${APP_NAME}"
+INSTALL_CLI_PATH="$INSTALL_PATH/Contents/Helpers/${CLI_NAME}"
+CLI_LINK_DIR="$HOME/.local/bin"
+CLI_LINK_PATH="$CLI_LINK_DIR/flashnote"
 SHOULD_INSTALL=false
 
 for arg in "$@"; do
@@ -26,25 +33,57 @@ done
 
 cd "$ROOT_DIR"
 
+if [[ ! -f "$VERSION_FILE" ]]; then
+  echo "Build failed: VERSION file not found at $VERSION_FILE" >&2
+  exit 1
+fi
+APP_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+if [[ -z "$APP_VERSION" ]]; then
+  echo "Build failed: VERSION file is empty" >&2
+  exit 1
+fi
+
+if ! grep -Fq "static let current = \"$APP_VERSION\"" "$ROOT_DIR/Sources/FlashNoteCore/FlashNoteVersion.swift"; then
+  echo "Build failed: FlashNoteVersion.swift does not match VERSION ($APP_VERSION)" >&2
+  exit 1
+fi
+
 if [[ ! -f "$ICON_PATH" ]]; then
   echo "==> Generating AppIcon.icns..."
   swift "$ROOT_DIR/scripts/generate-icon.swift"
 fi
 
-echo "==> Building $APP_NAME (release)..."
-swift build -c release
+echo "==> Building $APP_NAME and $CLI_NAME (release, v$APP_VERSION)..."
+swift build -c release --product "$APP_NAME"
+swift build -c release --product "$CLI_NAME"
 
-BIN_PATH="$ROOT_DIR/.build/release/$APP_NAME"
-if [[ ! -f "$BIN_PATH" ]]; then
-  echo "Build failed: binary not found at $BIN_PATH" >&2
+BIN_DIR="$(swift build -c release --show-bin-path)"
+APP_BIN_PATH="$BIN_DIR/$APP_NAME"
+CLI_BIN_PATH="$BIN_DIR/$CLI_NAME"
+
+if [[ ! -f "$APP_BIN_PATH" ]]; then
+  echo "Build failed: GUI binary not found at $APP_BIN_PATH" >&2
+  exit 1
+fi
+if [[ ! -f "$CLI_BIN_PATH" ]]; then
+  echo "Build failed: CLI binary not found at $CLI_BIN_PATH" >&2
+  exit 1
+fi
+
+APP_INODE="$(stat -f '%i' "$APP_BIN_PATH")"
+CLI_INODE="$(stat -f '%i' "$CLI_BIN_PATH")"
+if [[ "$APP_INODE" == "$CLI_INODE" ]]; then
+  echo "Build failed: GUI and CLI binaries resolved to the same inode ($APP_INODE)" >&2
   exit 1
 fi
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$RESOURCES_DIR/zh-Hans.lproj"
-cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
-chmod +x "$MACOS_DIR/$APP_NAME"
+mkdir -p "$MACOS_DIR" "$HELPERS_DIR" "$RESOURCES_DIR" "$RESOURCES_DIR/zh-Hans.lproj"
+cp "$APP_BIN_PATH" "$MACOS_DIR/$APP_NAME"
+chmod 755 "$MACOS_DIR/$APP_NAME"
+cp "$CLI_BIN_PATH" "$HELPERS_DIR/$CLI_NAME"
+chmod 755 "$HELPERS_DIR/$CLI_NAME"
 cp "$ICON_PATH" "$RESOURCES_DIR/AppIcon.icns"
 
 cat > "$RESOURCES_DIR/zh-Hans.lproj/InfoPlist.strings" <<'EOF'
@@ -52,7 +91,7 @@ cat > "$RESOURCES_DIR/zh-Hans.lproj/InfoPlist.strings" <<'EOF'
 "CFBundleName" = "闪记";
 EOF
 
-cat > "$CONTENTS/Info.plist" <<'EOF'
+cat > "$CONTENTS/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -66,7 +105,7 @@ cat > "$CONTENTS/Info.plist" <<'EOF'
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -85,25 +124,59 @@ cat > "$CONTENTS/Info.plist" <<'EOF'
 </plist>
 EOF
 
-echo "==> Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+echo "==> Ad-hoc signing $APP_BUNDLE (inside-out)..."
+codesign --force --sign - "$HELPERS_DIR/$CLI_NAME"
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-echo "==> Done: $APP_BUNDLE"
+echo "==> Built & verified: $APP_BUNDLE (CLI: $HELPERS_DIR/$CLI_NAME)"
 
 if [[ "$SHOULD_INSTALL" == true ]]; then
-  echo "==> Installing to $INSTALL_PATH..."
-  if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-    osascript -e "tell application id \"com.aurora.flashnote\" to quit" >/dev/null 2>&1 || true
-    sleep 1
-    if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-      pkill -x "$APP_NAME" || true
-      sleep 1
+  echo "==> Checking running /Applications/FlashNote.app..."
+  if pgrep -f "^${INSTALL_APP_EXEC}$" >/dev/null 2>&1; then
+    echo "==> Requesting graceful quit of running FlashNote.app..."
+    osascript -e 'tell application id "com.aurora.flashnote" to quit' >/dev/null 2>&1 || true
+    for _ in $(seq 1 40); do
+      if ! pgrep -f "^${INSTALL_APP_EXEC}$" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.25
+    done
+    if pgrep -f "^${INSTALL_APP_EXEC}$" >/dev/null 2>&1; then
+      echo "Install aborted: existing FlashNote.app did not quit within 10s. Please quit FlashNote manually and retry." >&2
+      exit 1
     fi
   fi
 
+  # 安装 CLI 软链前先检查目标是否被其他工具占用
+  if [[ -L "$CLI_LINK_PATH" ]]; then
+    EXISTING_TARGET="$(readlink "$CLI_LINK_PATH")"
+    if [[ "$EXISTING_TARGET" != *"FlashNote"* ]]; then
+      echo "Install aborted: $CLI_LINK_PATH already points to another tool ($EXISTING_TARGET)." >&2
+      exit 1
+    fi
+  elif [[ -e "$CLI_LINK_PATH" ]]; then
+    echo "Install aborted: $CLI_LINK_PATH already exists and is not a FlashNote symlink." >&2
+    exit 1
+  fi
+
+  echo "==> Installing to $INSTALL_PATH..."
   rm -rf "$INSTALL_PATH"
   ditto "$APP_BUNDLE" "$INSTALL_PATH"
   touch "$INSTALL_PATH"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_PATH" >/dev/null 2>&1 || true
-  echo "==> Installed: $INSTALL_PATH"
+
+  echo "==> Linking CLI to $CLI_LINK_PATH..."
+  mkdir -p "$CLI_LINK_DIR"
+  ln -sfn "$INSTALL_CLI_PATH" "$CLI_LINK_PATH"
+
+  INSTALLED_PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INSTALL_PATH/Contents/Info.plist")"
+  INSTALLED_CLI_VER="$("$CLI_LINK_PATH" --version)"
+  if [[ "$INSTALLED_PLIST_VER" != "$APP_VERSION" || "$INSTALLED_CLI_VER" != "flashnote $APP_VERSION" ]]; then
+    echo "Install verification failed: plist=$INSTALLED_PLIST_VER, cli='$INSTALLED_CLI_VER', expected=$APP_VERSION" >&2
+    exit 1
+  fi
+
+  echo "==> Installed: $INSTALL_PATH (v$INSTALLED_PLIST_VER)"
+  echo "==> CLI ready: $CLI_LINK_PATH -> $INSTALL_CLI_PATH ($INSTALLED_CLI_VER)"
 fi

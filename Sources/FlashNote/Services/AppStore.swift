@@ -1,5 +1,5 @@
+import FlashNoteCore
 import Foundation
-import LocalAuthentication
 import SwiftUI
 
 enum MainTab: String, CaseIterable {
@@ -25,7 +25,8 @@ final class AppStore: ObservableObject {
     @Published var activeTab: MainTab = .tasks
     @Published var taskViewMode: TaskViewMode = .today
     @Published var historyOnlyDone: Bool = true
-    @Published var noteTagFilter: String = "全部"
+    /// `nil` 表示展示全部标签，避免与用户自定义名为「全部」的标签冲突
+    @Published var noteTagFilter: String? = nil
 
     @Published var isPinned: Bool = false
     @Published var isSearchMode: Bool = false
@@ -40,26 +41,89 @@ final class AppStore: ObservableObject {
     @Published var notes: [NoteItem] = []
     @Published var vaultItems: [VaultItem] = []
 
+    @Published var plainDataError: String? = nil
+    @Published var vaultLoadError: String? = nil
     @Published var toastMessage: String? = nil
 
-    private let storage = StorageService()
-    private let clipboard = ClipboardService()
+    let plainCoordinator: PlainStoreCoordinator
+    let vaultStorage: VaultStorageService
+    let clipboard = ClipboardService()
     private var toastTask: Task<Void, Never>?
+    private var appliedPlainRevision: UInt64 = 0
 
     var onPinChanged: ((Bool) -> Void)?
     var onRequestClose: (() -> Void)?
     var onPendingCountChanged: ((Int) -> Void)?
 
-    init() {
-        let plain = storage.loadPlainData()
-        self.tasks = plain.tasks
-        self.notes = plain.notes
-        self.vaultItems = storage.loadVaultItems()
-        // 首次使用若无任何密码条目，默认先解锁方便直接添加；已有密码条目时默认锁定保护隐私
-        self.isVaultUnlocked = self.vaultItems.isEmpty
+    init(paths: FlashNotePaths) {
+        let plainStorage = PlainStorageService(paths: paths)
+        self.plainCoordinator = PlainStoreCoordinator(storage: plainStorage)
+        self.vaultStorage = VaultStorageService(paths: paths)
+
+        do {
+            let plain = try plainStorage.loadPlainData()
+            self.tasks = plain.tasks
+            self.notes = plain.notes
+            self.plainDataError = nil
+        } catch {
+            self.tasks = []
+            self.notes = []
+            self.plainDataError = error.localizedDescription
+        }
+
+        switch vaultStorage.loadVaultItems() {
+        case .loaded(let items):
+            self.vaultItems = items
+            self.vaultLoadError = nil
+            // 首次使用且确实无密码条目时默认解锁，已有条目默认锁定保护隐私
+            self.isVaultUnlocked = items.isEmpty
+        case .failed(let message):
+            self.vaultItems = []
+            self.vaultLoadError = message
+            self.isVaultUnlocked = false
+        }
     }
 
-    // MARK: - Toast
+    // MARK: - 生命周期与外部快照同步
+    func beginStopping() async {
+        await plainCoordinator.beginStopping()
+    }
+
+    func drainPendingWrites() async {
+        await plainCoordinator.drain()
+    }
+
+    func applyPlainSnapshot(_ bundle: PlainDataBundle, revision: UInt64) {
+        guard revision >= appliedPlainRevision else { return }
+        appliedPlainRevision = revision
+        tasks = bundle.tasks
+        notes = bundle.notes
+        plainDataError = nil
+        onPendingCountChanged?(todayPendingCount)
+    }
+
+    private func runPlainMutation<R: Sendable>(
+        _ mutation: @escaping @Sendable (inout PlainDataBundle) throws -> R,
+        onSuccess: (@MainActor (R) -> Void)? = nil
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await self.plainCoordinator.mutate(
+                    mutation,
+                    publishToUI: { [weak self] bundle, rev in
+                        self?.applyPlainSnapshot(bundle, revision: rev)
+                    }
+                )
+                onSuccess?(result)
+            } catch {
+                self.plainDataError = error.localizedDescription
+                self.showToast("保存失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: - Toast & 置顶
     func showToast(_ message: String) {
         toastMessage = message
         toastTask?.cancel()
@@ -72,7 +136,6 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - 置顶切换
     func togglePin() {
         isPinned.toggle()
         onPinChanged?(isPinned)
@@ -86,22 +149,25 @@ final class AppStore: ObservableObject {
 
         switch activeTab {
         case .tasks:
-            taskViewMode = .today
-            let item = TaskItem(text: trimmed, dayKey: DateKeyHelper.todayKey())
-            tasks.insert(item, at: 0)
             quickInputText = ""
-            savePlain()
-            showToast("已记入今日任务")
+            runPlainMutation({ bundle in
+                try PlainDataEngine.addTasks(to: &bundle, texts: [trimmed], dayKey: nil, done: false)
+            }) { [weak self] _ in
+                self?.taskViewMode = .today
+                self?.showToast("已记入今日任务")
+            }
         case .notes:
-            let parsed = AutoTagger.extractTagAndContent(trimmed)
-            let item = NoteItem(content: parsed.content, tag: parsed.tag)
-            notes.insert(item, at: 0)
-            noteTagFilter = "全部"
             quickInputText = ""
-            savePlain()
-            showToast("已保存到 #\(parsed.tag)")
+            runPlainMutation({ bundle in
+                try PlainDataEngine.addNote(to: &bundle, content: trimmed, tag: nil, pinned: false)
+            }) { [weak self] created in
+                self?.noteTagFilter = nil
+                self?.showToast("已保存到 #\(created.tag)")
+            }
         case .vault:
-            if !isVaultUnlocked {
+            if vaultLoadError != nil {
+                showToast("私密区处于保护状态，请先排查密钥或文件")
+            } else if !isVaultUnlocked {
                 authenticateVault()
             } else {
                 showAddVaultForm = true
@@ -111,22 +177,11 @@ final class AppStore: ObservableObject {
 
     // MARK: - 任务计算与操作
     var todayTasks: [TaskItem] {
-        let key = DateKeyHelper.todayKey()
-        return tasks
-            .filter { $0.dayKey == key }
-            .sorted { lhs, rhs in
-                if lhs.isDone != rhs.isDone { return !lhs.isDone }
-                return lhs.createdAt > rhs.createdAt
-            }
+        (try? PlainDataEngine.listTasks(from: PlainDataBundle(tasks: tasks, notes: []), scope: .today)) ?? []
     }
 
-    var todayDoneCount: Int {
-        todayTasks.filter(\.isDone).count
-    }
-
-    var todayPendingCount: Int {
-        todayTasks.filter { !$0.isDone }.count
-    }
+    var todayDoneCount: Int { todayTasks.filter(\.isDone).count }
+    var todayPendingCount: Int { todayTasks.filter { !$0.isDone }.count }
 
     var historyGroups: [TaskHistoryGroup] {
         let todayKey = DateKeyHelper.todayKey()
@@ -140,11 +195,7 @@ final class AppStore: ObservableObject {
             }
             let visible = historyOnlyDone ? sorted.filter(\.isDone) : sorted
             guard !visible.isEmpty else { return nil }
-            return TaskHistoryGroup(
-                dayKey: key,
-                label: DateKeyHelper.formatDayLabel(key),
-                items: visible
-            )
+            return TaskHistoryGroup(dayKey: key, label: DateKeyHelper.formatDayLabel(key), items: visible)
         }
     }
 
@@ -154,34 +205,36 @@ final class AppStore: ObservableObject {
     }
 
     func toggleTask(_ id: UUID) {
-        guard let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
-        tasks[idx].isDone.toggle()
-        tasks[idx].completedAt = tasks[idx].isDone ? Date() : nil
-        savePlain()
+        runPlainMutation { bundle in
+            PlainDataEngine.toggleTask(in: &bundle, id: id)
+        }
     }
 
     func deleteTask(_ id: UUID) {
-        tasks.removeAll { $0.id == id }
-        savePlain()
+        runPlainMutation { bundle in
+            PlainDataEngine.deleteTask(in: &bundle, id: id)
+        }
     }
 
     func updateTask(_ id: UUID, text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
-        guard tasks[idx].text != clean else { return }
-        tasks[idx].text = clean
-        savePlain()
-        showToast("已更新任务")
+        guard !clean.isEmpty else { return }
+        runPlainMutation({ bundle in
+            PlainDataEngine.updateTask(in: &bundle, id: id, text: clean)
+        }) { [weak self] changed in
+            if changed { self?.showToast("已更新任务") }
+        }
     }
 
     func carryOverTaskToToday(_ id: UUID) {
-        guard let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
-        tasks[idx].dayKey = DateKeyHelper.todayKey()
-        tasks[idx].isDone = false
-        tasks[idx].completedAt = nil
-        taskViewMode = .today
-        savePlain()
-        showToast("已顺延到今日任务")
+        runPlainMutation({ bundle in
+            PlainDataEngine.carryOverTaskToToday(in: &bundle, id: id)
+        }) { [weak self] changed in
+            if changed {
+                self?.taskViewMode = .today
+                self?.showToast("已顺延到今日任务")
+            }
+        }
     }
 
     func copyTodayDoneAs123() {
@@ -220,12 +273,12 @@ final class AppStore: ObservableObject {
         for n in notes where !tags.contains(n.tag) {
             tags.append(n.tag)
         }
-        return ["全部"] + tags
+        return tags
     }
 
     var filteredNotes: [NoteItem] {
         notes
-            .filter { noteTagFilter == "全部" || $0.tag == noteTagFilter }
+            .filter { noteTagFilter == nil || $0.tag == noteTagFilter }
             .sorted { lhs, rhs in
                 if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
                 return lhs.updatedAt > rhs.updatedAt
@@ -233,27 +286,23 @@ final class AppStore: ObservableObject {
     }
 
     func toggleNotePin(_ id: UUID) {
-        guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
-        notes[idx].isPinned.toggle()
-        savePlain()
+        runPlainMutation { bundle in
+            PlainDataEngine.toggleNotePin(in: &bundle, id: id)
+        }
     }
 
     func updateNoteTag(_ id: UUID, newTag: String) {
-        let clean = newTag.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
-        notes[idx].tag = clean
-        notes[idx].updatedAt = Date()
-        savePlain()
+        runPlainMutation { bundle in
+            PlainDataEngine.updateNoteTag(in: &bundle, id: id, newTag: newTag)
+        }
     }
 
     func updateNoteContent(_ id: UUID, content: String) {
-        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
-        guard notes[idx].content != clean else { return }
-        notes[idx].content = clean
-        notes[idx].updatedAt = Date()
-        savePlain()
-        showToast("已更新随手记")
+        runPlainMutation({ bundle in
+            PlainDataEngine.updateNoteContent(in: &bundle, id: id, content: content)
+        }) { [weak self] changed in
+            if changed { self?.showToast("已更新随手记") }
+        }
     }
 
     func copyNote(_ item: NoteItem) {
@@ -262,146 +311,8 @@ final class AppStore: ObservableObject {
     }
 
     func deleteNote(_ id: UUID) {
-        notes.removeAll { $0.id == id }
-        savePlain()
-    }
-
-    // MARK: - 私密区操作
-    func authenticateVault() {
-        let context = LAContext()
-        var error: NSError?
-        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁闪记私密区以查看和复制密码") { [weak self] success, _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if success {
-                        self.isVaultUnlocked = true
-                        self.showToast("已解锁")
-                    } else {
-                        self.showToast("验证未通过")
-                    }
-                }
-            }
-        } else {
-            // 无生物识别/系统密码环境直接解锁
-            isVaultUnlocked = true
-            showToast("已解锁")
+        runPlainMutation { bundle in
+            PlainDataEngine.deleteNote(in: &bundle, id: id)
         }
-    }
-
-    func lockVault() {
-        isVaultUnlocked = false
-        expandedVaultIds.removeAll()
-        showAddVaultForm = false
-        showToast("私密区已锁定")
-    }
-
-    func addVaultItem(title: String, content: String) {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty, !cleanContent.isEmpty else { return }
-        let item = VaultItem(title: cleanTitle, content: cleanContent)
-        vaultItems.insert(item, at: 0)
-        expandedVaultIds.insert(item.id)
-        showAddVaultForm = false
-        saveVault()
-        showToast("已加密保存")
-    }
-
-    func updateVaultItem(_ id: UUID, title: String, content: String) {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty, !cleanContent.isEmpty,
-              let idx = vaultItems.firstIndex(where: { $0.id == id }) else { return }
-        vaultItems[idx].title = cleanTitle
-        vaultItems[idx].content = cleanContent
-        vaultItems[idx].updatedAt = Date()
-        saveVault()
-        showToast("已加密更新")
-    }
-
-    func toggleVaultExpand(_ id: UUID) {
-        if expandedVaultIds.contains(id) {
-            expandedVaultIds.remove(id)
-        } else {
-            expandedVaultIds.insert(id)
-        }
-    }
-
-    func copySecret(_ value: String, label: String? = nil) {
-        clipboard.copy(value, autoClearAfter: 30)
-        if let label, !label.isEmpty {
-            showToast("已复制\(label)（30 秒后清空）")
-        } else {
-            showToast("已复制（30 秒后清空）")
-        }
-    }
-
-    func deleteVaultItem(_ id: UUID) {
-        vaultItems.removeAll { $0.id == id }
-        expandedVaultIds.remove(id)
-        saveVault()
-    }
-
-    // MARK: - 全局搜索
-    struct SearchHit: Identifiable {
-        let id = UUID()
-        let badge: String
-        let title: String
-        let subtitle: String
-        let copyValue: String?
-        let isSecret: Bool
-    }
-
-    var searchResults: [SearchHit] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var hits: [SearchHit] = []
-        let todayKey = DateKeyHelper.todayKey()
-
-        for t in tasks {
-            if q.isEmpty || t.text.lowercased().contains(q) {
-                let badge = t.dayKey == todayKey ? "今日" : "历史"
-                let status = t.isDone ? "已完成 \(DateKeyHelper.formatTime(t.completedAt))" : "待完成"
-                let sub = t.dayKey == todayKey ? status : "\(DateKeyHelper.formatDayLabel(t.dayKey)) · \(status)"
-                hits.append(SearchHit(badge: badge, title: t.text, subtitle: sub, copyValue: t.text, isSecret: false))
-            }
-        }
-        for n in notes {
-            if q.isEmpty || n.content.lowercased().contains(q) || n.tag.lowercased().contains(q) {
-                hits.append(SearchHit(badge: "#\(n.tag)", title: n.content, subtitle: DateKeyHelper.formatRelativeTime(n.updatedAt), copyValue: n.content, isSecret: false))
-            }
-        }
-        for v in vaultItems {
-            if q.isEmpty || v.title.lowercased().contains(q) {
-                hits.append(SearchHit(
-                    badge: "密码",
-                    title: v.title,
-                    subtitle: isVaultUnlocked ? "••••••••" : "已锁定",
-                    copyValue: isVaultUnlocked ? v.content : nil,
-                    isSecret: true
-                ))
-            }
-        }
-        return hits
-    }
-
-    func copySearchHit(_ hit: SearchHit) {
-        guard let val = hit.copyValue else { return }
-        if hit.isSecret {
-            copySecret(val)
-        } else {
-            clipboard.copy(val)
-            showToast("已复制")
-        }
-    }
-
-    // MARK: - 持久化
-    private func savePlain() {
-        storage.savePlainData(PlainDataBundle(tasks: tasks, notes: notes))
-        onPendingCountChanged?(todayPendingCount)
-    }
-
-    private func saveVault() {
-        storage.saveVaultItems(vaultItems)
     }
 }

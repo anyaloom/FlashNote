@@ -1,3 +1,4 @@
+import FlashNoteCore
 import SwiftUI
 
 struct ContentView: View {
@@ -16,6 +17,23 @@ struct ContentView: View {
                     tabBar
                 }
                 Divider().overlay(Palette.hairline)
+
+                if let errorMsg = store.plainDataError {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(Palette.amberText)
+                        Text(errorMsg)
+                            .font(.system(size: 11))
+                            .foregroundColor(Palette.amberText)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Palette.amberBg)
+                    Divider().overlay(Palette.hairline)
+                }
 
                 ScrollView {
                     Group {
@@ -263,26 +281,13 @@ struct ContentView: View {
         case .notes:
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
+                    noteFilterChip(label: "全部", isSelected: store.noteTagFilter == nil) {
+                        store.noteTagFilter = nil
+                    }
                     ForEach(store.availableNoteTags, id: \.self) { tag in
-                        let selected = store.noteTagFilter == tag
-                        Button {
+                        noteFilterChip(label: "#\(tag)", isSelected: store.noteTagFilter == tag) {
                             store.noteTagFilter = tag
-                        } label: {
-                            Text(tag == "全部" ? "全部" : "#\(tag)")
-                                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
-                                .foregroundColor(selected ? .white : Palette.textSecondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(selected ? Palette.textPrimary : Color.white)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(selected ? Color.clear : Palette.cardBorder, lineWidth: 1)
-                                )
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -309,6 +314,25 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func noteFilterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                .foregroundColor(isSelected ? .white : Palette.textSecondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isSelected ? Palette.textPrimary : Color.white)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isSelected ? Color.clear : Palette.cardBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func miniSwitchButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {

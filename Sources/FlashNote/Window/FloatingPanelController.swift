@@ -11,11 +11,20 @@ final class FlashPanel: NSPanel {
 final class FloatingPanelController: NSObject, NSWindowDelegate {
     private let panel: FlashPanel
     private let store: AppStore
+    private let userDefaults: UserDefaults
+    private let persistFrame: Bool
     private var localKeyMonitor: Any?
     private let frameDefaultsKey = "FlashNote.PanelOrigin"
 
-    init(store: AppStore, rootView: some View) {
+    init(
+        store: AppStore,
+        rootView: some View,
+        userDefaults: UserDefaults = .standard,
+        persistFrame: Bool = true
+    ) {
         self.store = store
+        self.userDefaults = userDefaults
+        self.persistFrame = persistFrame
 
         let initialRect = NSRect(x: 0, y: 0, width: 520, height: 500)
         self.panel = FlashPanel(
@@ -134,7 +143,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     // MARK: - 位置记忆
     private func restoreOrCenterFrame() {
-        if let saved = UserDefaults.standard.string(forKey: frameDefaultsKey) {
+        if persistFrame, let saved = userDefaults.string(forKey: frameDefaultsKey) {
             let rect = NSRectFromString(saved)
             if rect.width >= 440 && rect.height >= 420 {
                 panel.setFrame(rect, display: false)
@@ -150,6 +159,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     private func saveFrame() {
-        UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: frameDefaultsKey)
+        guard persistFrame else { return }
+        userDefaults.set(NSStringFromRect(panel.frame), forKey: frameDefaultsKey)
     }
 }

@@ -1,3 +1,4 @@
+import FlashNoteCore
 import SwiftUI
 
 struct VaultView: View {
@@ -7,7 +8,30 @@ struct VaultView: View {
     @State private var draftContent = ""
 
     var body: some View {
-        if !store.isVaultUnlocked {
+        if let errorMessage = store.vaultLoadError {
+            VStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Palette.amberBg)
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(Palette.amberText)
+                }
+
+                Text("私密区只读保护中")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Palette.textPrimary)
+
+                Text(errorMessage)
+                    .font(.system(size: 12))
+                    .foregroundColor(Palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 44)
+        } else if !store.isVaultUnlocked {
             lockedView
         } else {
             unlockedView

@@ -1,3 +1,4 @@
+import FlashNoteCore
 import SwiftUI
 
 struct TasksView: View {
