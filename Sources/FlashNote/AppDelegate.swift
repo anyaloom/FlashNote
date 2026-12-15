@@ -141,21 +141,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if hasFailedMutation { break }
 
-                let step: (nextTasks: [Task<Bool, Never>], lock: HeldFileLock?) = await MainActor.run { [weak self] in
-                    guard let self else { return ([], nil) }
+                let step: (nextTasks: [Task<Bool, Never>], hasUnresolved: Bool, lock: HeldFileLock?) = await MainActor.run { [weak self] in
+                    guard let self else { return ([], false, nil) }
                     let next = self.store?.snapshotPendingUIMutationTasks() ?? []
                     if !next.isEmpty {
-                        return (next, nil)
+                        return (next, false, nil)
                     }
-                    // 所有已提交的 GUI 写入均已确认落盘且无遗漏，在同一个 MainActor 临界区锁定 GUI 写并停热键
+                    if self.store?.hasUnresolvedFailedSubmissions == true {
+                        return ([], true, nil)
+                    }
+                    // 所有已提交的 GUI 写入均已确认落盘且无未解决的失败记录，在同一个 MainActor 临界区锁定 GUI 写并停热键
                     self.store?.isClosing = true
                     self.hotkeyManager?.stop()
                     self.hotkeyManager = nil
                     let lock = self.instanceLock
                     self.instanceLock = nil
-                    return ([], lock)
+                    return ([], false, lock)
                 }
 
+                if step.hasUnresolved {
+                    hasFailedMutation = true
+                    break
+                }
                 if step.nextTasks.isEmpty {
                     lockToRelease = step.lock
                     break

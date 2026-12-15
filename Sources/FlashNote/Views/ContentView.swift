@@ -18,16 +18,35 @@ struct ContentView: View {
                 }
                 Divider().overlay(Palette.hairline)
 
-                if let errorMsg = store.plainDataError {
+                if store.plainDataError != nil || !store.failedQuickSubmissions.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
                             .foregroundColor(Palette.amberText)
-                        Text(errorMsg)
+                        Text(
+                            !store.failedQuickSubmissions.isEmpty
+                                ? "有 \(store.failedQuickSubmissions.count) 条记录尚未保存"
+                                : (store.plainDataError ?? "")
+                        )
                             .font(.system(size: 11))
                             .foregroundColor(Palette.amberText)
                             .lineLimit(2)
                         Spacer()
+                        if !store.failedQuickSubmissions.isEmpty {
+                            Button("重试") {
+                                store.retryFailedQuickSubmissions()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(Palette.accentBlue)
+
+                            Button("放弃") {
+                                store.discardFailedQuickSubmissions()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(Palette.textSecondary)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)

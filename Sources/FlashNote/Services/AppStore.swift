@@ -20,6 +20,18 @@ struct TaskHistoryGroup: Identifiable {
     var id: String { dayKey }
 }
 
+struct FailedQuickSubmission: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let tab: MainTab
+    let text: String
+
+    init(id: UUID = UUID(), tab: MainTab, text: String) {
+        self.id = id
+        self.tab = tab
+        self.text = text
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var activeTab: MainTab = .tasks
@@ -42,6 +54,7 @@ final class AppStore: ObservableObject {
     @Published var vaultItems: [VaultItem] = []
 
     @Published var plainDataError: String? = nil
+    @Published var failedQuickSubmissions: [FailedQuickSubmission] = []
     @Published var vaultLoadError: String? = nil
     @Published var toastMessage: String? = nil
 
@@ -89,6 +102,25 @@ final class AppStore: ObservableObject {
     // MARK: - 生命周期与外部快照同步
     func snapshotPendingUIMutationTasks() -> [Task<Bool, Never>] {
         Array(pendingUIMutationTasks.values)
+    }
+
+    var hasUnresolvedFailedSubmissions: Bool {
+        !failedQuickSubmissions.isEmpty
+    }
+
+    func retryFailedQuickSubmissions() {
+        let pending = failedQuickSubmissions
+        guard !pending.isEmpty else { return }
+        failedQuickSubmissions.removeAll()
+        for item in pending {
+            submitDraftItem(tab: item.tab, text: item.text)
+        }
+    }
+
+    func discardFailedQuickSubmissions() {
+        failedQuickSubmissions.removeAll()
+        plainDataError = nil
+        showToast("已放弃未保存的失败记录")
     }
 
     func beginStopping() async {
@@ -141,12 +173,41 @@ final class AppStore: ObservableObject {
         pendingUIMutationTasks[token] = task
     }
 
-    private func restoreFailedQuickDraft(_ submitted: String) {
-        let current = quickInputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if current.isEmpty {
-            quickInputText = submitted
-        } else if !quickInputText.contains(submitted) {
-            quickInputText = "\(submitted)\n\(quickInputText)"
+    private func recordFailedQuickSubmission(tab: MainTab, text: String) {
+        // 独立按提交身份保存失败原文与目标类型，绝不与当前输入框新内容拼接，也不通过字符串包含去重
+        failedQuickSubmissions.append(FailedQuickSubmission(tab: tab, text: text))
+    }
+
+    private func submitDraftItem(tab: MainTab, text: String) {
+        switch tab {
+        case .tasks:
+            runPlainMutation(
+                { bundle in
+                    try PlainDataEngine.addTasks(to: &bundle, texts: [text], dayKey: nil, done: false)
+                },
+                onSuccess: { [weak self] _ in
+                    self?.taskViewMode = .today
+                    self?.showToast("已记入今日任务")
+                },
+                onFailure: { [weak self] in
+                    self?.recordFailedQuickSubmission(tab: .tasks, text: text)
+                }
+            )
+        case .notes:
+            runPlainMutation(
+                { bundle in
+                    try PlainDataEngine.addNote(to: &bundle, content: text, tag: nil, pinned: false)
+                },
+                onSuccess: { [weak self] created in
+                    self?.noteTagFilter = nil
+                    self?.showToast("已保存到 #\(created.tag)")
+                },
+                onFailure: { [weak self] in
+                    self?.recordFailedQuickSubmission(tab: .notes, text: text)
+                }
+            )
+        case .vault:
+            break
         }
     }
 
@@ -176,34 +237,12 @@ final class AppStore: ObservableObject {
 
         switch activeTab {
         case .tasks:
-            // 立即清空输入框，将已提交内容与后续新输入分离（防连击重复录入/前后拼接）；若保存失败则回填恢复草稿
+            // 立即清空输入框，将已提交内容与后续新输入彻底分离；若保存失败独立存入 failedQuickSubmissions 供重试或放弃
             quickInputText = ""
-            runPlainMutation(
-                { bundle in
-                    try PlainDataEngine.addTasks(to: &bundle, texts: [trimmed], dayKey: nil, done: false)
-                },
-                onSuccess: { [weak self] _ in
-                    self?.taskViewMode = .today
-                    self?.showToast("已记入今日任务")
-                },
-                onFailure: { [weak self] in
-                    self?.restoreFailedQuickDraft(trimmed)
-                }
-            )
+            submitDraftItem(tab: .tasks, text: trimmed)
         case .notes:
             quickInputText = ""
-            runPlainMutation(
-                { bundle in
-                    try PlainDataEngine.addNote(to: &bundle, content: trimmed, tag: nil, pinned: false)
-                },
-                onSuccess: { [weak self] created in
-                    self?.noteTagFilter = nil
-                    self?.showToast("已保存到 #\(created.tag)")
-                },
-                onFailure: { [weak self] in
-                    self?.restoreFailedQuickDraft(trimmed)
-                }
-            )
+            submitDraftItem(tab: .notes, text: trimmed)
         case .vault:
             if vaultLoadError != nil {
                 showToast("私密区处于保护状态，请先排查密钥或文件")
